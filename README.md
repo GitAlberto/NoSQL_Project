@@ -38,7 +38,7 @@ Plutôt qu'un seul gros système qui sait tout, TableFlow est découpé en **tro
 
 | Service | Son métier | Il est le seul à pouvoir modifier... |
 |---|---|---|
-| **Carte** | Décrire ce que propose chaque restaurant | les restaurants, les plats, les recettes, les prix, les allergènes |
+| **Carte** | Décrire le réseau de restaurants et ce que propose chacun d'eux | les restaurants, les plats, les recettes, les prix, les allergènes |
 | **Stock** | Savoir ce qu'il reste en cuisine | les lots d'ingrédients, leurs quantités et leurs dates de péremption |
 | **Commande** | Enregistrer ce que les clients achètent | les commandes et leur statut |
 | **Anti-gaspi** | Conseiller le gérant | rien : il ne fait que lire et analyser |
@@ -79,7 +79,7 @@ Une **commande** est une demande adressée à un service pour qu'il fasse quelqu
 | Service | Commande | Ce qu'elle demande | État |
 |---|---|---|---|
 | Carte | Ouvrir un restaurant | Ajouter un restaurant au réseau | réalisée |
-| Carte | Fermer un restaurant | Ne plus prendre de commandes dans un restaurant | réalisée |
+| Carte | Fermer un restaurant | Retirer un restaurant de la vente, temporairement ou définitivement | réalisée |
 | Carte | Créer un plat | Ajouter un plat à la carte d'un restaurant, avec sa recette et son prix | réalisée |
 | Carte | Modifier un prix | Changer le prix d'un plat | réalisée |
 | Carte | Modifier une recette | Changer les ingrédients d'un plat (et donc ses allergènes) | réalisée |
@@ -130,7 +130,7 @@ Un **agrégat** est l'ensemble des informations qu'un service garde ensemble, pa
 
 | Agrégat | Service | Ce qu'il contient |
 |---|---|---|
-| **Restaurant** | Carte | Nom, ville, adresse, modes de vente, statut (ouvert ou fermé) |
+| **Restaurant** | Carte | Identifiant, nom, ville, adresse, modes de vente (sur place, livraison), statut (ouvert, fermé) |
 | **Plat** | Carte | Nom, restaurant, prix, catégorie, recette (ingrédients et quantités), allergènes |
 | **Stock d'un ingrédient** | Stock | Restaurant, ingrédient, quantité totale, lots et dates de péremption |
 | **Commande** | Commande | Client, restaurant, plats achetés avec leur prix et leurs allergènes **au moment de l'achat**, total, statut |
@@ -152,6 +152,8 @@ Un **agrégat** est l'ensemble des informations qu'un service garde ensemble, pa
               { "plat": "P004", "nom": "Tiramisu", "quantite": 1, "prix_unitaire": 650, "allergenes": ["gluten", "lait", "oeuf"] } ],
   "allergies_declarees": [], "total": 3650, "statut": "acceptee", "motif": "" }
 ```
+
+**Un restaurant, un seul propriétaire.** Le restaurant est utilisé par tous les services, mais seul le service Carte peut le créer ou le modifier. Commande et Anti-gaspi en gardent une copie, et tous les services utilisent le même identifiant de restaurant.
 
 **Un choix important :** une commande garde une photo du prix et des allergènes au moment de l'achat. Si le prix ou la recette change le lendemain, la commande d'hier reste exacte. C'est indispensable pour la facturation, et surtout en cas de réaction allergique.
 
@@ -440,10 +442,10 @@ Les tests tournent sur un Redis jetable (port 6390), lancé et supprimé automat
 
 | Membre | Responsabilité |
 |---|---|
-| _Prénom Nom_ | Service Carte et import des données Open Food Facts |
-| _Prénom Nom_ | Service Stock |
-| _Prénom Nom_ | Service Commande et génération des données de test |
-| _Prénom Nom_ | Communication entre services, service Anti-gaspi, documentation |
+| 1 | Service Carte (restaurants et plats) et import des données Open Food Facts |
+| 2 | Service Stock |
+| 3 | Service Commande et génération des données de test |
+| 4 | Communication entre services, service Anti-gaspi, documentation |
 
 La définition des commandes et des agrégats est faite **par toute l'équipe ensemble**, car tout le reste du projet en dépend.
 
