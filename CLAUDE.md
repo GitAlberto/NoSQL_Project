@@ -27,9 +27,9 @@ Le `README.md` décrit tout cela de façon conceptuelle, sans jargon. Il fait fo
 | Carte | restaurants, plats, recettes, prix, allergènes | fait |
 | Stock | lots, quantités, péremption | fait (sauf réception de livraison) |
 | Commande | commandes clients | fait (sauf annulation par le client) |
-| Anti-gaspi | rien, projection en lecture seule | pas commencé |
+| Anti-gaspi | rien, projection en lecture seule | fait (rapport à la demande, pas encore planifié) |
 
-Règle d'or : un service n'écrit et ne lit **que** sous son préfixe (`carte:*`, `stock:*`, `commande:*`).
+Règle d'or : un service n'écrit et ne lit **que** sous son préfixe (`carte:*`, `stock:*`, `commande:*`, `antigaspi:*`).
 Tout ce qu'il sait des autres lui arrive par le bus d'événements, et il en garde une copie (réplicat).
 
 ## Choix techniques
@@ -41,7 +41,8 @@ Tout ce qu'il sait des autres lui arrive par le bus d'événements, et il en gar
   - Carte écrit la donnée **et** publie l'événement dans la même transaction (`MULTI/EXEC`) : pas de prix modifié sans événement.
   - Commande lit ses copies puis écrit avec `WATCH` : si une copie change pendant la vérification, il recommence.
   - Stock retire les ingrédients avec un script Lua : vérification puis retrait en tout ou rien, sans qu'aucune autre commande puisse s'intercaler (Redis est mono-thread).
-- **Idempotence** : un événement peut être livré deux fois (plantage avant `XACK`). Chaque handler doit pouvoir être rejoué sans dégât. Exemples : `HSETNX` pour `disponible` dans la copie d'un plat, set `stock:R01:commandes_traitees` dans le Lua (refusées comprises, avec leurs manquants dans `commandes_refusees` pour republier `StockInsuffisant` au rejeu).
+- **Idempotence** : un événement peut être livré deux fois (plantage avant `XACK`). Chaque handler doit pouvoir être rejoué sans dégât. Exemples : `HSETNX` pour `disponible` dans la copie d'un plat, set `stock:R01:commandes_traitees` dans le Lua (refusées comprises), `reste` absolu dans `StockConsomme`, comptage des ventes d'Anti-gaspi derrière un `SADD` dans un Lua.
+- **Outbox** : partout, la donnée et l'événement partent ensemble. `MULTI/EXEC` avec `XADD` (Carte, Commande, annonces de Stock, `seed_stock`), ou `XADD` dans le Lua (`StockConsomme`, `StockInsuffisant`). Le bus vivant dans le même Redis, le Stream sert lui-même de table outbox.
 - **Unités** : prix en centimes (entiers, pas d'erreur d'arrondi), quantités en grammes (même les œufs).
 - **Dates de péremption** : timestamp Unix de minuit UTC comme score des Sorted Sets. La date lisible reste dans le champ `peremption` du lot.
 - **Contrat Carte / Stock** : les noms d'ingrédients des recettes sont exactement ceux du stock (`poulet`, `riz_arborio`...).
@@ -67,13 +68,15 @@ services/
   carte.py                  commandes de Carte + "rejouer" (publie les créations pour les données des seeds)
   commande.py               passer_commande + handlers des réplicats
   stock.py                  copie des recettes, retrait du stock, annonce des plats (in)disponibles
-  seed_stock.py             génère le stock avec des dates relatives à aujourd'hui (graine fixe 42)
+  seed_stock.py             génère le stock avec des dates relatives à aujourd'hui (graine fixe 42), publie StockReinitialise + LotRecu
+  antigaspi.py              projection : copie des lots, recettes, ventes servies ; commande "rapport"
 tests/
   conftest.py               Redis de test sur le port 6390 (refuse 6379), conteneur Docker jetable si besoin
   outils.py                 charger les seeds, synchroniser le bus, fixer un stock précis
   test_installation.py      seeds, rejouer, réplicats, déterminisme du seed, rejeu de tout le journal
   test_commande.py          acceptation, refus, photo du prix, propagation, WATCH
   test_stock.py             lots FIFO, péremption, épuisement, compensation, agrégation, rejeu, invariant
+  test_antigaspi.py         projection = stock réel, ventes comptées une fois, reconstruction, rapport
 ```
 
 Les seeds ont l'extension `.txt` dans le repo (Redis n'a pas d'extension officielle).
@@ -103,7 +106,6 @@ stock:R01:plat:P001:recette          Hash  réplicat de la recette
 stock:R01:plats                      Set   réplicat : plats du resto
 stock:R01:plats_indisponibles        Set   plats déjà annoncés indisponibles
 stock:R01:commandes_traitees         Set   commandes déjà vues par Stock, acceptées ou refusées (idempotence)
-stock:R01:commandes_refusees         Hash  commande -> manquants (JSON), pour rejouer le même refus
 ```
 Numérotation des lots globale (L0001 à L0191 avec la graine 42), pour qu'un lot soit unique dans tout le réseau.
 Invariant : `stock:R01[ingrédient]` = somme des `quantite` des lots de `stock:R01:<ingrédient>:lots`. Les scripts Lua le maintiennent.
@@ -122,25 +124,45 @@ commande:restaurant:R01:commandes    ZSet  commandes du resto, score = horodatag
 Les lignes d'une commande sont en JSON dans un seul champ : une commande est lue d'un bloc et ne change plus.
 Elle garde la photo du prix et des allergènes au moment de l'achat.
 
+**Anti-gaspi** (tout est une copie ou un calcul : effaçable, se reconstruit depuis le bus)
+```
+antigaspi:R01:statut                 String ouvert | ferme (réplicat : pas de rapport pour un resto fermé)
+antigaspi:R01:plats                  Set   réplicat
+antigaspi:R01:plat:P001              Hash  nom
+antigaspi:R01:plat:P001:recette      Hash  réplicat
+antigaspi:R01:lot:L0001              Hash  ingredient, quantite, peremption (réplicat via LotRecu / StockConsomme)
+antigaspi:R01:peremption             ZSet  lots, score = péremption
+antigaspi:R01:ventes:2026-12-10      Hash  plat -> portions servies ce jour-là
+antigaspi:R01:commandes_comptees     Set   idempotence du comptage
+antigaspi:R01:rapport:2026-12-10     String JSON du rapport (historique)
+```
+Rapport : ingrédients qui périment d'ici `horizon` jours, plats qui les utilisent, portions visées =
+de quoi écouler l'ingrédient, partagé à parts égales entre les plats qui l'utilisent, plafonné par ce que
+le stock permet de cuisiner. Ventes habituelles = moyenne sur 7 jours (jours avec ventes seulement).
+Les ventes sont comptées sur `StockConsomme` (commandes réellement servies), pas sur `CommandePassee`.
+
 **Bus**
 ```
 bus:evenements                       Stream  champs : type, donnees (JSON)
-groupes de consommateurs : commande, stock
+groupes de consommateurs : commande, stock, antigaspi
 ```
 
 ## Catalogue des événements
 
 | Type | Émetteur | Écouté par | Données |
 |---|---|---|---|
-| RestaurantOuvert | Carte | Commande | restaurant, nom, ville, adresse, sur_place, livraison, statut |
-| RestaurantFerme | Carte | Commande | restaurant, statut |
-| PlatCree | Carte | Commande, Stock | plat, nom, restaurant, prix, categorie, recette, allergenes |
+| RestaurantOuvert | Carte | Commande, Anti-gaspi | restaurant, nom, ville, adresse, sur_place, livraison, statut |
+| RestaurantFerme | Carte | Commande, Anti-gaspi | restaurant, statut |
+| PlatCree | Carte | Commande, Stock, Anti-gaspi | plat, nom, restaurant, prix, categorie, recette, allergenes |
 | PrixModifie | Carte | Commande | plat, prix |
-| RecetteModifiee | Carte | Commande, Stock | plat, recette, allergenes |
-| CommandePassee | Commande | Stock (et Anti-gaspi plus tard) | commande, restaurant, client, lignes [plat, quantite, prix_unitaire], total, horodatage |
+| RecetteModifiee | Carte | Commande, Stock, Anti-gaspi | plat, recette, allergenes |
+| CommandePassee | Commande | Stock | commande, restaurant, client, lignes [plat, quantite, prix_unitaire], total, horodatage |
 | PlatIndisponible | Stock | Commande | plat, restaurant |
 | PlatDisponible | Stock | Commande | plat, restaurant |
-| StockInsuffisant | Stock | Commande | commande, restaurant, manquants |
+| StockInsuffisant | Stock (Lua) | Commande | commande, restaurant, manquants |
+| StockConsomme | Stock (Lua) | Anti-gaspi | commande, restaurant, horodatage, plats {plat: portions}, lots [lot, ingredient, pris, reste] |
+| StockReinitialise | Stock (seed_stock) | Anti-gaspi | restaurant |
+| LotRecu | Stock (seed_stock) | Anti-gaspi | restaurant, lot, ingredient, quantite, peremption |
 
 `StockInsuffisant` gère le cas rare du README : Commande accepte d'après sa copie, Stock constate qu'il manque des ingrédients, Commande annule (compensation après coup).
 
@@ -166,12 +188,15 @@ python -m services.commande voir C000001
 python -m services.stock verifier         # réévalue les plats faisables (après un reseed)
 python -m services.commande               # écoute en continu (sans --une-fois)
 python -m services.stock
+python -m services.antigaspi --une-fois    # copie des lots (après un seed_stock)
+python -m services.antigaspi rapport R01 --horizon 1
 
 # Tests (Docker lancé ; le conteneur tableflow-test est créé puis supprimé tout seul)
-python -m pytest -q                       # 34 tests, ~25 s
+python -m pytest -q                       # 43 tests, ~60-75 s
 ```
 
 Les scénarios se testent avec pytest, plus à la main un par un (demande d'Alberto).
+Le 10/12, Alberto a demandé d'avancer sans exercices quand le temps presse : ne pas bloquer le travail sur une question.
 
 Pour repartir de zéro sur le bus : `DEL bus:evenements` puis relancer `rejouer` (les groupes sont recréés automatiquement).
 
@@ -205,17 +230,17 @@ Réécrit le 10/12 (la 1re livraison n'avait jamais été copiée dans le repo),
 ## Reste à faire
 
 **Immédiat**
-1. Lancer `python -m pytest -q` chez Alberto (34 tests, tous les scénarios). Mettre le README à jour (agrégat Restaurant, PlatDisponible, StockInsuffisant).
-2. Supprimer `seed/stock.txt`. Vérifier que `seed/restaurants.txt` utilise bien les clés `carte:restaurant:*` et contient le `SADD carte:restaurants ...`.
-3. `.gitignore` avec `.venv/`, `__pycache__/` et `.pytest_cache/`, puis commit.
-4. Prévenir le groupe : nouvel agrégat Restaurant, deux nouveaux événements, choix Redis Streams au lieu de Redpanda.
+1. Chez Alberto : `seed_stock` (pour publier les LotRecu), `antigaspi --une-fois`, `antigaspi rapport`, `pytest -q` (43 tests). Commit Anti-gaspi.
+2. README : commandes, agrégats et événements en JSON (étapes 2 à 4 du sujet, absents aujourd'hui), section projection (étape 6) et patterns outbox / idempotence (étape 7).
+3. Fait le 10/12 : `.gitignore`, suppression de `seed/stock.txt`, commit "Services Commande et Stock sur Redis Streams, avec tests pytest".
+4. Prévenir le groupe : nouvel agrégat Restaurant, nouveaux événements, choix Redis Streams au lieu de Redpanda, Anti-gaspi sur Redis au lieu de MongoDB time-series (à valider).
 
 **Fonctionnel manquant**
-5. Commande Stock "Réceptionner une livraison" (dans le README, pas codée) : créer un lot, mettre à jour le total et les deux ZSet, puis `verifier_disponibilite` pour annoncer `PlatDisponible`.
+5. Commande Stock "Réceptionner une livraison" (dans le README, pas codée) : créer un lot, mettre à jour le total et les deux ZSet, publier `LotRecu` dans la même transaction, puis `verifier_disponibilite` pour annoncer `PlatDisponible`.
 6. Commande "Annuler une commande" par le client ou le resto (dans le README, pas codée). Décision à prendre : est-ce qu'on remet les ingrédients en stock ?
-7. Brancher `purger_perimes.lua` sur un job quotidien en Python (tous les restos). Sinon les totaux `stock:R01` comptent encore des lots périmés (la disponibilité, elle, les ignore déjà).
+7. Brancher `purger_perimes.lua` sur un job quotidien en Python (tous les restos), et lui faire publier `LotPerime` (Anti-gaspi les montre aujourd'hui dans `deja_perdu` mais ne les retire jamais). Sinon les totaux `stock:R01` comptent encore des lots périmés (la disponibilité, elle, les ignore déjà).
 8. Index par ville côté Carte (`carte:ville:Paris` en Set) : c'est un exercice laissé à Alberto.
-9. Projection **Anti-gaspi** : croiser les lots qui périment bientôt (`stock:R01:peremption`), les plats qui les utilisent (réplicat des recettes) et les ventes habituelles (`CommandePassee`). Sortie : par resto et par jour, ingrédient à écouler, plats à pousser, portions visées. Base à choisir (le plan initial parlait d'une collection time-series MongoDB).
+9. Anti-gaspi : fait sur Redis. Restent : lancer le rapport chaque matin (job), et éventuellement passer les ventes / rapports en MongoDB time-series si le groupe le décide (seul `antigaspi.py` change).
 10. Générateur de données : un mois d'activité simulée, environ 50 000 commandes, avec pics à midi et le soir (README section 9 et dernière étape).
 11. Import Open Food Facts pour les allergènes (promis dans le README section 9). Aujourd'hui les allergènes sont saisis à la main.
 

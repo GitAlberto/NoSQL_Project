@@ -13,7 +13,7 @@ from pathlib import Path
 
 import redis
 
-from services import bus, carte, commande, seed_stock, stock
+from services import antigaspi, bus, carte, commande, seed_stock, stock
 
 RACINE = Path(__file__).resolve().parent.parent
 
@@ -29,13 +29,14 @@ def charger_seed(r: redis.Redis, nom: str) -> None:
 
 
 def synchroniser(r: redis.Redis) -> None:
-    """Fait tourner Commande et Stock jusqu'à ce que le bus soit vide pour les deux.
+    """Fait tourner Commande, Stock et Anti-gaspi jusqu'à ce que le bus soit vide pour tous.
 
     Une passe ne suffit pas : Stock peut publier PlatIndisponible que Commande
     doit ensuite lire, et inversement avec CommandePassee.
     """
     while (bus.ecouter(r, "commande", "commande-test", commande.HANDLERS, une_fois=True)
-           + bus.ecouter(r, "stock", "stock-test", stock.HANDLERS, une_fois=True)):
+           + bus.ecouter(r, "stock", "stock-test", stock.HANDLERS, une_fois=True)
+           + bus.ecouter(r, "antigaspi", "antigaspi-test", antigaspi.HANDLERS, une_fois=True)):
         pass
 
 
@@ -54,6 +55,8 @@ def fixer_stock(r: redis.Redis, resto: str, ingredient: str, lots: list[tuple[in
     jours = 0 : périme ce soir (encore utilisable). jours = -1 : périmé depuis hier.
     Maintient l'invariant total = somme des lots. Renvoie les identifiants créés.
     """
+    # Attention : écrit sous stock:* sans publier d'événement. Anti-gaspi ne voit
+    # donc pas ces lots : à réserver aux tests de Commande et de Stock.
     jour = stock.aujourdhui(r)
     cle_lots = f"stock:{resto}:{ingredient}:lots"
     with r.pipeline(transaction=True) as tx:
@@ -91,3 +94,13 @@ def ecarts_invariant(r: redis.Redis) -> list[str]:
             if somme != int(total):
                 ecarts.append(f"{resto} {ingredient} : total {total}, lots {somme}")
     return ecarts
+
+
+def lots_vus_par(r: redis.Redis, prefixe: str, resto: str) -> dict[str, tuple]:
+    """Les lots d'un resto tels que les voit un service : {lot: (ingrédient, quantité, score)}.
+
+    Sert à vérifier que la projection d'Anti-gaspi est identique au stock réel.
+    """
+    return {lot: (r.hget(f"{prefixe}:{resto}:lot:{lot}", "ingredient"),
+                  int(r.hget(f"{prefixe}:{resto}:lot:{lot}", "quantite")), score)
+            for lot, score in r.zrange(f"{prefixe}:{resto}:peremption", 0, -1, withscores=True)}

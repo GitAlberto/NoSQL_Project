@@ -2,7 +2,7 @@
 
 import json
 
-from services import bus, commande, seed_stock, stock
+from services import antigaspi, bus, commande, seed_stock, stock
 from tests.outils import ecarts_invariant, evenements, synchroniser
 
 
@@ -68,17 +68,17 @@ def test_seed_stock_garde_les_replicats(r):
 
 def test_handlers_rejouables_sans_degat(r):
     """Relivrer tout le journal une 2e fois ne doit rien changer (plantage avant XACK)."""
-    avant_commande, avant_stock = photo(r, "commande:"), photo(r, "stock:")
+    avant = {p: photo(r, p) for p in ("commande:", "stock:", "antigaspi:")}
     longueur_bus = r.xlen(bus.STREAM)
 
     for _, champs in r.xrange(bus.STREAM):
         d = json.loads(champs["donnees"])
-        for handlers in (commande.HANDLERS, stock.HANDLERS):
+        for handlers in (commande.HANDLERS, stock.HANDLERS, antigaspi.HANDLERS):
             if champs["type"] in handlers:
                 handlers[champs["type"]](r, d)
 
-    assert photo(r, "commande:") == avant_commande
-    assert photo(r, "stock:") == avant_stock
+    for prefixe, etat in avant.items():
+        assert photo(r, prefixe) == etat, prefixe
     assert r.xlen(bus.STREAM) == longueur_bus  # aucun événement republié
 
 

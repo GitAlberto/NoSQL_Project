@@ -115,8 +115,9 @@ def test_rejeu_sans_double_retrait(r01):
     assert r01.xlen(bus.STREAM) == longueur_bus
 
 
-def test_rejeu_d_un_refus_republie_stock_insuffisant(r01):
-    """Si le premier StockInsuffisant a été perdu, le rejeu doit le renvoyer, sans rien retirer."""
+def test_rejeu_d_un_refus_ne_republie_rien(r01):
+    """StockInsuffisant part dans le même script Lua que le marquage (outbox) : il ne peut
+    pas avoir été perdu, donc un rejeu ne republie rien et ne retire rien."""
     fixer_stock(r01, "R01", "poulet", [(100, 3)])
     commander(r01, {"P001": 1})
     (evt,) = evenements(r01, "CommandePassee")
@@ -124,7 +125,7 @@ def test_rejeu_d_un_refus_republie_stock_insuffisant(r01):
     fixer_stock(r01, "R01", "poulet", [(5000, 3)])  # entre-temps, une livraison
     stock.commande_passee(r01, evt)
 
-    assert len(evenements(r01, "StockInsuffisant")) == 2  # même verdict qu'au premier passage
+    assert len(evenements(r01, "StockInsuffisant")) == 1
     assert poulet(r01) == 5000  # une commande annulée ne doit pas consommer la livraison
 
 
