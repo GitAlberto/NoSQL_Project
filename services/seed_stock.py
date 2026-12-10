@@ -14,6 +14,8 @@ exactement le même stock, ce qui rend les tests reproductibles.
 
 Ce script EFFACE le stock existant (lots, totaux, index de péremption) mais garde
 les réplicats de Stock (recettes, plats, plats indisponibles, commandes traitées).
+Il publie StockReinitialise puis un LotRecu par lot : c'est par là qu'Anti-gaspi
+connaît les lots, sans jamais lire stock:*.
 Après l'avoir lancé : python -m services.stock verifier
 
 Usage :
@@ -30,6 +32,7 @@ from pathlib import Path
 
 import redis
 
+from services import bus
 from services.config import connexion
 
 FICHIER_PLATS = Path(__file__).resolve().parent.parent / "seed" / "plats.txt"
@@ -87,12 +90,12 @@ def minuit_utc(jour: date) -> int:
     return calendar.timegm(jour.timetuple())
 
 
-def effacer_stock(r: redis.Redis, resto: str) -> int:
-    """Supprime lots, total et index d'un resto. Les réplicats ne sont pas touchés."""
+def cles_du_stock(r: redis.Redis, resto: str) -> list[str]:
+    """Lots, total et index d'un resto. Les réplicats (recettes, plats...) n'en font pas partie."""
     cles = [f"stock:{resto}", f"stock:{resto}:peremption"]
     cles += list(r.scan_iter(f"stock:{resto}:lot:*", count=500))
     cles += list(r.scan_iter(f"stock:{resto}:*:lots", count=500))
-    return r.delete(*cles)
+    return cles
 
 
 def generer(r: redis.Redis, aujourdhui: date | None = None, graine: int = 42) -> int:
@@ -103,10 +106,13 @@ def generer(r: redis.Redis, aujourdhui: date | None = None, graine: int = 42) ->
     numero = 0
 
     for resto, besoins in sorted(lire_recettes().items()):
-        effacer_stock(r, resto)
-        # Une transaction par resto : on ne laisse jamais un resto à moitié rempli,
-        # avec des lots sans leur total ou l'inverse.
+        # Une transaction par resto, effacement compris : on ne laisse jamais un resto
+        # vide ou à moitié rempli, ni un stock modifié sans les événements qui
+        # l'annoncent (pattern outbox, comme Carte).
         with r.pipeline(transaction=True) as tx:
+            tx.delete(*cles_du_stock(r, resto))
+            # Les abonnés (Anti-gaspi) effacent leur copie des lots de ce resto
+            tx.xadd(bus.STREAM, bus.preparer("StockReinitialise", {"restaurant": resto}))
             for ingredient, portion in sorted(besoins.items()):
                 # Entre 4 et 25 portions du plat le plus gourmand, en 1 ou 2 lots
                 total = round(portion * alea.randint(4, 25), -1)
@@ -126,6 +132,9 @@ def generer(r: redis.Redis, aujourdhui: date | None = None, graine: int = 42) ->
                         "quantite": quantite, "peremption": peremption.isoformat()})
                     tx.zadd(f"stock:{resto}:{ingredient}:lots", {lot: score})
                     tx.zadd(f"stock:{resto}:peremption", {lot: score})
+                    tx.xadd(bus.STREAM, bus.preparer("LotRecu", {
+                        "restaurant": resto, "lot": lot, "ingredient": ingredient,
+                        "quantite": quantite, "peremption": peremption.isoformat()}))
                 tx.hset(f"stock:{resto}", ingredient, total)
             tx.execute()
     return numero

@@ -7,10 +7,10 @@ recettes) lui vient du bus, et il en garde une copie :
 Ses propres données de suivi :
     stock:R01:plats_indisponibles    Set  : plats déjà annoncés indisponibles
     stock:R01:commandes_traitees     Set  : commandes déjà vues (idempotence)
-    stock:R01:commandes_refusees     Hash : commande -> manquants (JSON)
 
 Ce qu'il écoute : PlatCree, RecetteModifiee, CommandePassee.
-Ce qu'il publie : PlatIndisponible, PlatDisponible, StockInsuffisant.
+Ce qu'il publie : PlatIndisponible, PlatDisponible, StockInsuffisant, StockConsomme
+(ces deux derniers depuis le script Lua), StockReinitialise et LotRecu (seed_stock).
 
 Pourquoi c'est Stock qui annonce "plat indisponible", et pas Commande qui le
 calcule ? Pour le calculer, Commande devrait lire les lots, c'est-à-dire les
@@ -186,17 +186,19 @@ def commande_passee(r: redis.Redis, d: dict) -> None:
         for ingredient, grammes in recette.items():
             besoins[ingredient] += int(grammes) * int(ligne["quantite"])
 
-    args = [commande, resto, ""]  # "" : le Lua prend l'heure du serveur
+    # Le contexte est recopié tel quel dans StockConsomme : Anti-gaspi compte ainsi
+    # les ventes réellement servies, au jour de la commande (pas du traitement).
+    plats: dict[str, int] = defaultdict(int)
+    for ligne in d["lignes"]:
+        plats[ligne["plat"]] += int(ligne["quantite"])
+    contexte = json.dumps({"horodatage": d["horodatage"], "plats": plats})
+
+    args = [commande, resto, "", contexte]  # "" : le Lua prend l'heure du serveur
     for ingredient, grammes in sorted(besoins.items()):
         args += [ingredient, grammes]
+    # Le Lua publie lui-même StockConsomme ou StockInsuffisant (pattern outbox)
     resultat = r.register_script(SCRIPT_CONSOMMER.read_text(encoding="utf-8"))(args=args)
-
     if resultat[0] == "refusee":
-        # Republié aussi en cas de rejeu : si le premier envoi a été perdu (plantage
-        # juste après le Lua), c'est la seule façon que Commande l'apprenne.
-        # Côté Commande, annuler deux fois la même commande ne fait rien de plus.
-        bus.publier(r, "StockInsuffisant", {"commande": commande, "restaurant": resto,
-                                            "manquants": json.loads(resultat[1])})
         log.info("%s refusée par Stock : %s", commande, resultat[1])
 
     # Le retrait a pu rendre d'autres plats infaisables (ex. plus assez de poulet)
