@@ -230,10 +230,10 @@ Réécrit le 10/12 (la 1re livraison n'avait jamais été copiée dans le repo),
 ## Reste à faire
 
 **Immédiat**
-1. Chez Alberto : `seed_stock` (pour publier les LotRecu), `antigaspi --une-fois`, `antigaspi rapport`, `pytest -q` (43 tests). Commit Anti-gaspi.
-2. README : commandes, agrégats et événements en JSON (étapes 2 à 4 du sujet, absents aujourd'hui), section projection (étape 6) et patterns outbox / idempotence (étape 7).
+1. Fait le 10/12 : Anti-gaspi lancé chez Alberto (rapports cohérents, projection = stock réel), commité. Reconstruire la projection chez lui après l'ajout du statut des restos (commandes dans l'historique de la conversation : DEL antigaspi:*, XGROUP DESTROY, --une-fois).
+2. Fait le 10/12 : README réécrit (JSON des étapes 2 à 4, projection étape 6, patterns étape 7, partie technique, terminaux). À committer. Reste à remplir le tableau "Organisation de l'équipe" (qui fait quoi : inconnu de Claude).
 3. Fait le 10/12 : `.gitignore`, suppression de `seed/stock.txt`, commit "Services Commande et Stock sur Redis Streams, avec tests pytest".
-4. Prévenir le groupe : nouvel agrégat Restaurant, nouveaux événements, choix Redis Streams au lieu de Redpanda, Anti-gaspi sur Redis au lieu de MongoDB time-series (à valider).
+4. Fait : groupe prévenu, `charroux` invité (confirmé par Alberto le 10/12).
 
 **Fonctionnel manquant**
 5. Commande Stock "Réceptionner une livraison" (dans le README, pas codée) : créer un lot, mettre à jour le total et les deux ZSet, publier `LotRecu` dans la même transaction, puis `verifier_disponibilite` pour annoncer `PlatDisponible`.
@@ -245,9 +245,8 @@ Réécrit le 10/12 (la 1re livraison n'avait jamais été copiée dans le repo),
 11. Import Open Food Facts pour les allergènes (promis dans le README section 9). Aujourd'hui les allergènes sont saisis à la main.
 
 **Documentation**
-12. README : section "Lancer les scripts selon ton terminal" (tableau ci-dessus) et partie technique (bases, schéma des clés, bus, atomicité).
-13. Cocher les étapes du README section 11 au fil de l'eau.
-14. Vérifier que le prof (compte GitHub `charroux`) est bien invité sur le dépôt.
+12. Fait : terminaux et partie technique dans le README (section 10).
+13. Cocher les étapes du README section 13 au fil de l'eau.
 
 **Limites connues, à assumer en soutenance**
 - Les scripts Lua construisent eux-mêmes les noms de clés : interdit en Redis Cluster (il faudrait déclarer les clés et des hash tags `{R01}`). Correct sur un Redis seul.
