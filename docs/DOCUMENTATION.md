@@ -164,7 +164,9 @@ Pour R01, le rapport indique :
 
 R10, fermé, n'a pas de rapport : `R10 est fermé ou inconnu : pas de rapport`.
 
-![Rapport anti-gaspi de R01, et R10 fermé](captures/11-rapport-antigaspi.png)
+![Rapport anti-gaspi de R01](captures/11-rapport-antigaspi.png)
+
+Sur cette capture, prise le 16/12, seul le citron est à écouler, et `plats_a_pousser` est vide. Le seul plat de R01 qui utilise du citron est le Poulet yassa, et il n'est plus faisable : son poulet a périmé (il apparaît dans `deja_perdu` avec la crevette, la mozzarella et le mascarpone). Le rapport ne conseille donc pas un plat qu'on ne peut pas cuisiner. C'est le plafond « ce que le stock permet de cuisiner » qui joue.
 
 Le rapport est gardé dans Redis, daté, pour l'historique.
 
@@ -205,7 +207,9 @@ Résultat : **43 passed**. Les tests tournent sur un Redis jetable (port 6390), 
 | `tests/test_stock.py` | lot le plus ancien d'abord, péremption, épuisement, compensation, ingrédients partagés, rejeu, cohérence des totaux |
 | `tests/test_antigaspi.py` | projection identique au stock réel, ventes comptées une fois, reconstruction, rapport, restaurants fermés |
 
-![43 tests passés](captures/13-pytest.png)
+![Tests, début de la liste](captures/13-pytest-1.png)
+
+![Tests, fin de la liste : 43 passed](captures/13-pytest-2.png)
 
 Pour vérifier que les tests détectent vraiment les erreurs, nous avons introduit des bugs volontaires (suppression de la protection contre le double retrait, puis contre le double comptage des ventes) : les tests correspondants ont échoué, puis sont repassés au vert une fois le code rétabli.
 
@@ -237,6 +241,6 @@ Toutes les captures sont dans `docs/captures/`.
 | 08 | `08-insight-stock-lots.png` | lots triés par péremption |
 | 09 | `09-insight-bus.png` | journal d'événements et groupes de consommateurs |
 | 10 | `10-reconstruction.png` | projection reconstruite depuis le journal |
-| 11 | `11-rapport-antigaspi.png` | rapport de la projection, restaurant fermé exclu |
+| 11 | `11-rapport-antigaspi.png` | rapport de la projection, gaspillage détecté |
 | 12 | `12-insight-rapport.png` | rapport enregistré et daté |
-| 13 | `13-pytest.png` | 43 tests passés |
+| 13 | `13-pytest-1.png`, `13-pytest-2.png` | 43 tests passés |
